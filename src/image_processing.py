@@ -146,83 +146,6 @@ def enhance_low_contrast(
     return enhanced_bgr, True
 
 
-def order_quad_points(pts: np.ndarray) -> np.ndarray:
-    """Order 4 points as [top-left, top-right, bottom-right, bottom-left]."""
-    rect = np.zeros((4, 2), dtype=np.float32)
-    sums = pts.sum(axis=1)
-    diffs = np.diff(pts, axis=1)
-    rect[0] = pts[np.argmin(sums)]
-    rect[2] = pts[np.argmax(sums)]
-    rect[1] = pts[np.argmin(diffs)]
-    rect[3] = pts[np.argmax(diffs)]
-    return rect
-
-
-def detect_document_quad(
-    bgr_image: np.ndarray,
-    min_area_ratio: float = 0.20,
-    max_area_ratio: float = 0.95,
-) -> np.ndarray | None:
-    """Detect a dominant 4-corner document contour if clearly present."""
-    orig_h, orig_w = bgr_image.shape[:2]
-    max_dim = max(orig_h, orig_w)
-    scale = 800.0 / max_dim if max_dim > 800 else 1.0
-    small = (
-        cv2.resize(bgr_image, (int(orig_w * scale), int(orig_h * scale)), interpolation=cv2.INTER_AREA)
-        if scale < 1.0
-        else bgr_image
-    )
-
-    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-    edges = cv2.Canny(blurred, 50, 150)
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
-    edges = cv2.dilate(edges, kernel, iterations=1)
-
-    contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
-        return None
-
-    small_area = float(small.shape[0] * small.shape[1])
-    for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:5]:
-        area = cv2.contourArea(contour)
-        if area < min_area_ratio * small_area or area > max_area_ratio * small_area:
-            continue
-
-        peri = cv2.arcLength(contour, True)
-        approx = cv2.approxPolyDP(contour, 0.02 * peri, True)
-        if len(approx) == 4 and cv2.isContourConvex(approx):
-            pts = approx.reshape(4, 2).astype(np.float32) / scale
-            return order_quad_points(pts)
-
-    return None
-
-
-def four_point_transform(bgr_image: np.ndarray, quad: np.ndarray) -> np.ndarray:
-    """Apply perspective warp to flatten a 4-corner document region."""
-    tl, tr, br, bl = order_quad_points(quad)
-
-    width_bottom = float(np.linalg.norm(br - bl))
-    width_top = float(np.linalg.norm(tr - tl))
-    max_width = max(1, int(round(max(width_bottom, width_top))))
-
-    height_right = float(np.linalg.norm(tr - br))
-    height_left = float(np.linalg.norm(tl - bl))
-    max_height = max(1, int(round(max(height_right, height_left))))
-
-    dst = np.array(
-        [
-            [0, 0],
-            [max_width - 1, 0],
-            [max_width - 1, max_height - 1],
-            [0, max_height - 1],
-        ],
-        dtype=np.float32,
-    )
-    matrix = cv2.getPerspectiveTransform(np.array([tl, tr, br, bl], dtype=np.float32), dst)
-    return cv2.warpPerspective(bgr_image, matrix, (max_width, max_height), flags=cv2.INTER_CUBIC)
-
-
 def estimate_skew_angle(
     bgr_image: np.ndarray,
     min_angle: float = 1.0,
@@ -310,32 +233,19 @@ def rotate_image_bound(bgr_image: np.ndarray, angle: float) -> np.ndarray:
     )
 
 
-def correct_orientation_and_perspective(
+def correct_orientation(
     bgr_image: np.ndarray,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Apply perspective unwarping (when a document quad exists) and skew correction."""
-    working = bgr_image
-    perspective_applied = False
-
-    quad = detect_document_quad(working)
-    if quad is not None:
-        working = four_point_transform(working, quad)
-        perspective_applied = True
-
-    skew_angle = estimate_skew_angle(working)
-    if skew_angle != 0.0:
-        working = rotate_image_bound(working, skew_angle)
-
-    return working, {
-        "perspective_applied": perspective_applied,
-        "deskew_angle": skew_angle,
-    }
+    """Apply skew correction without cropping any region of the image."""
+    skew_angle = estimate_skew_angle(bgr_image)
+    working = rotate_image_bound(bgr_image, skew_angle) if skew_angle != 0.0 else bgr_image
+    return working, {"deskew_angle": skew_angle}
 
 
 def preprocess_for_ocr(bgr_image: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
-    """Run selective preprocessing (downscale oversized + perspective/deskew + upscale + CLAHE)."""
+    """Run selective preprocessing (downscale oversized + deskew + upscale + CLAHE)."""
     bounded = downscale_if_oversized(bgr_image, max_long_side=1800)
-    oriented, orient_meta = correct_orientation_and_perspective(bounded)
+    oriented, orient_meta = correct_orientation(bounded)
     upscaled, scale = upscale_if_small(oriented, max_long_side=1800)
     processed, clahe_applied = enhance_low_contrast(upscaled)
     return processed, {
