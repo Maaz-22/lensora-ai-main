@@ -1,12 +1,16 @@
-"""OCR engine module powered by EasyOCR."""
+"""OCR engine module powered by EasyOCR (local printed) and OpenRouter (handwriting)."""
 
 from pathlib import Path
 from typing import Any
+
 import cv2
 import easyocr
 import numpy as np
 
+from src.handwriting_ocr import extract_handwriting_openrouter
 from src.image_processing import load_image, preprocess_for_ocr
+
+VALID_OCR_MODES = ("printed", "handwritten")
 
 # Module-level singleton so EasyOCR model weights are loaded into memory only once.
 _reader: easyocr.Reader | None = None
@@ -40,7 +44,6 @@ def _sort_detections_reading_order(detections: list[dict[str, Any]]) -> list[dic
         x_left = float(min(xs))
         return y_center, height, x_left
 
-    # Sort primarily by vertical center, then cluster items on the same horizontal line.
     ordered_by_y = sorted(detections, key=lambda d: line_metrics(d)[0])
     lines: list[list[dict[str, Any]]] = []
     current_line: list[dict[str, Any]] = [ordered_by_y[0]]
@@ -65,10 +68,14 @@ def extract_text_from_image(
     source_name: str = "image",
     reader: easyocr.Reader | None = None,
     preprocess: bool = True,
+    mode: str = "printed",
+    api_key: str | None = None,
 ) -> dict[str, Any]:
-    """Detect and extract text from an in-memory BGR image array."""
+    """Detect and extract printed (EasyOCR) or handwritten (OpenRouter) text."""
     if bgr_image is None or bgr_image.size == 0:
         raise ValueError(f"Invalid or empty image data for '{source_name}'.")
+    if mode not in VALID_OCR_MODES:
+        raise ValueError(f"Unsupported OCR mode '{mode}'. Choose from: {', '.join(VALID_OCR_MODES)}")
 
     if preprocess:
         processed_bgr, prep_meta = preprocess_for_ocr(bgr_image)
@@ -78,67 +85,77 @@ def extract_text_from_image(
         processed_bgr = bgr_image
         scale = 1.0
         oriented_bgr = bgr_image
-        prep_meta = {"perspective_applied": False, "deskew_angle": 0.0, "clahe_applied": False}
-
-    rgb_image = cv2.cvtColor(processed_bgr, cv2.COLOR_BGR2RGB)
-
-    try:
-        active_reader = reader or get_reader(["en"])
-        # Use canvas_size=3200 so upscaled images are not downscaled by EasyOCR's 2560 default.
-        # Keep paragraph=False so per-region confidence scores are preserved.
-        raw_results = active_reader.readtext(
-            rgb_image,
-            canvas_size=3200,
-            mag_ratio=1.0,
-            paragraph=False,
-        )
-    except Exception as exc:
-        raise RuntimeError(f"OCR processing failed for '{source_name}': {exc}") from exc
+        prep_meta = {"deskew_angle": 0.0, "clahe_applied": False}
 
     detections: list[dict[str, Any]] = []
+    model_used = "easyocr"
 
-    for raw_bbox, text, confidence in raw_results:
-        cleaned_text = text.strip()
-        if not cleaned_text:
-            continue
+    if mode == "handwritten":
+        # Send the straightened/oriented image directly to OpenRouter vision models.
+        hw_result = extract_handwriting_openrouter(oriented_bgr, api_key=api_key)
+        model_used = hw_result["model_used"]
+        full_text = hw_result["text"]
+        for line in full_text.splitlines():
+            cleaned = line.strip()
+            if cleaned:
+                detections.append(
+                    {
+                        "text": cleaned,
+                        "confidence": None,
+                        "bbox": None,
+                        "source": "handwritten",
+                    }
+                )
+    else:
+        rgb_image = cv2.cvtColor(processed_bgr, cv2.COLOR_BGR2RGB)
+        try:
+            active_reader = reader or get_reader(["en"])
+            raw_results = active_reader.readtext(
+                rgb_image,
+                canvas_size=2400,
+                mag_ratio=1.0,
+                paragraph=False,
+            )
+        except Exception as exc:
+            raise RuntimeError(f"OCR processing failed for '{source_name}': {exc}") from exc
 
-        detections.append(
-            {
-                "text": cleaned_text,
-                "confidence": float(confidence),
-                "bbox": _format_bbox(raw_bbox, scale=scale),
-            }
-        )
+        for raw_bbox, text, confidence in raw_results:
+            cleaned_text = text.strip()
+            if not cleaned_text:
+                continue
+            detections.append(
+                {
+                    "text": cleaned_text,
+                    "confidence": float(confidence),
+                    "bbox": _format_bbox(raw_bbox, scale=scale),
+                    "source": "printed",
+                }
+            )
 
-    detections = _sort_detections_reading_order(detections)
-    text_lines = [item["text"] for item in detections]
+        detections = _sort_detections_reading_order(detections)
+        full_text = "\n".join(item["text"] for item in detections)
 
     return {
         "image_path": source_name,
-        "full_text": "\n".join(text_lines),
+        "mode": mode,
+        "model_used": model_used,
+        "full_text": full_text,
         "detections": detections,
         "oriented_image": oriented_bgr,
         "preprocessing": {
             "scale": scale,
-            "perspective_applied": prep_meta["perspective_applied"],
             "deskew_angle": prep_meta["deskew_angle"],
             "clahe_applied": prep_meta["clahe_applied"],
         },
     }
 
 
-def extract_text(image_path: str | Path) -> dict[str, Any]:
+def extract_text(image_path: str | Path, mode: str = "printed") -> dict[str, Any]:
     """Detect and extract text from an image file.
 
     Args:
         image_path: Path to the input image file.
-
-    Returns:
-        Dictionary containing:
-            - image_path: Resolved input image path string.
-            - full_text: Combined extracted text lines.
-            - detections: List of dicts with 'text', 'confidence', and 'bbox'.
+        mode: OCR mode ('printed' for local EasyOCR, 'handwritten' for OpenRouter Vision).
     """
-    # Validate and load the image first so invalid paths fail fast before OCR runs.
     bgr_image = load_image(image_path)
-    return extract_text_from_image(bgr_image, source_name=str(image_path))
+    return extract_text_from_image(bgr_image, source_name=str(image_path), mode=mode)

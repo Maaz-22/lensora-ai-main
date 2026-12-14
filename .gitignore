@@ -12,6 +12,7 @@ __pycache__/
 # Environment and secrets
 .env
 .env.*
+!.env.example
 
 # Streamlit
 .streamlit/
