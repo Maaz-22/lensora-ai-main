@@ -73,9 +73,12 @@ def extract_text_from_image(
     if preprocess:
         processed_bgr, prep_meta = preprocess_for_ocr(bgr_image)
         scale = float(prep_meta["scale"])
+        oriented_bgr = prep_meta["oriented_image"]
     else:
         processed_bgr = bgr_image
         scale = 1.0
+        oriented_bgr = bgr_image
+        prep_meta = {"perspective_applied": False, "deskew_angle": 0.0, "clahe_applied": False}
 
     rgb_image = cv2.cvtColor(processed_bgr, cv2.COLOR_BGR2RGB)
 
@@ -114,6 +117,13 @@ def extract_text_from_image(
         "image_path": source_name,
         "full_text": "\n".join(text_lines),
         "detections": detections,
+        "oriented_image": oriented_bgr,
+        "preprocessing": {
+            "scale": scale,
+            "perspective_applied": prep_meta["perspective_applied"],
+            "deskew_angle": prep_meta["deskew_angle"],
+            "clahe_applied": prep_meta["clahe_applied"],
+        },
     }
 
 

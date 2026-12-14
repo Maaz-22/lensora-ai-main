@@ -25,6 +25,16 @@ def _compute_image_hash(image_bytes: bytes) -> str:
 def _render_results(bgr_image, result: dict[str, Any], filename: str) -> None:
     """Display the annotated image, full extracted text, download button, and region details."""
     detections = result["detections"]
+    oriented_bgr = result.get("oriented_image", bgr_image)
+    prep = result.get("preprocessing", {})
+
+    notes = []
+    if prep.get("perspective_applied"):
+        notes.append("Perspective corrected")
+    if prep.get("deskew_angle"):
+        notes.append(f"Deskewed ({prep['deskew_angle']:+.1f}°)")
+    if notes:
+        st.info("Auto-orientation applied: " + " · ".join(notes))
 
     col_orig, col_annot = st.columns(2)
     with col_orig:
@@ -34,7 +44,7 @@ def _render_results(bgr_image, result: dict[str, Any], filename: str) -> None:
     with col_annot:
         st.subheader("Detected Text Regions")
         if detections:
-            annotated_bgr = draw_bounding_boxes(bgr_image, detections)
+            annotated_bgr = draw_bounding_boxes(oriented_bgr, detections)
             st.image(cv2.cvtColor(annotated_bgr, cv2.COLOR_BGR2RGB), use_container_width=True)
         else:
             st.info("No bounding boxes to display.")
@@ -76,8 +86,8 @@ def main() -> None:
     st.title("Lensora AI")
     st.caption("Phase 1 · Milestone 2 — Interactive Image Text Extraction")
 
-    if "ocr_results" not in st.session_state:
-        st.session_state["ocr_results"] = {}
+    if "last_ocr" not in st.session_state:
+        st.session_state["last_ocr"] = None
 
     uploaded_file = st.file_uploader(
         "Upload an image (JPG, JPEG, or PNG)",
@@ -98,8 +108,10 @@ def main() -> None:
         return
 
     extract_clicked = st.button("Extract Text", type="primary")
+    last_ocr = st.session_state["last_ocr"]
+    already_cached = last_ocr is not None and last_ocr["hash"] == image_hash
 
-    if extract_clicked and image_hash not in st.session_state["ocr_results"]:
+    if extract_clicked and not already_cached:
         try:
             reader = load_ocr_reader()
             with st.spinner("Extracting text from image..."):
@@ -108,14 +120,14 @@ def main() -> None:
                     source_name=uploaded_file.name,
                     reader=reader,
                 )
-            st.session_state["ocr_results"][image_hash] = result
+            st.session_state["last_ocr"] = {"hash": image_hash, "result": result}
+            already_cached = True
         except (ValueError, RuntimeError) as exc:
             st.error(f"OCR failed: {exc}")
             return
 
-    cached_result = st.session_state["ocr_results"].get(image_hash)
-    if cached_result is not None:
-        _render_results(bgr_image, cached_result, uploaded_file.name)
+    if already_cached:
+        _render_results(bgr_image, st.session_state["last_ocr"]["result"], uploaded_file.name)
     else:
         st.subheader("Uploaded Image")
         st.image(cv2.cvtColor(bgr_image, cv2.COLOR_BGR2RGB), use_container_width=True)
