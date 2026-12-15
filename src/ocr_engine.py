@@ -78,14 +78,24 @@ def extract_text_from_image(
         raise ValueError(f"Unsupported OCR mode '{mode}'. Choose from: {', '.join(VALID_OCR_MODES)}")
 
     if preprocess:
-        processed_bgr, prep_meta = preprocess_for_ocr(bgr_image)
+        processed_bgr, prep_meta = preprocess_for_ocr(
+            bgr_image,
+            include_printed_enhancements=(mode == "printed"),
+        )
         scale = float(prep_meta["scale"])
         oriented_bgr = prep_meta["oriented_image"]
     else:
         processed_bgr = bgr_image
         scale = 1.0
         oriented_bgr = bgr_image
-        prep_meta = {"deskew_angle": 0.0, "clahe_applied": False}
+        prep_meta = {
+            "deskew_angle": 0.0,
+            "sharpness_score": None,
+            "is_blurry": False,
+            "sharpened": False,
+            "lighting_normalized": False,
+            "clahe_applied": False,
+        }
 
     detections: list[dict[str, Any]] = []
     model_used = "easyocr"
@@ -145,6 +155,10 @@ def extract_text_from_image(
         "preprocessing": {
             "scale": scale,
             "deskew_angle": prep_meta["deskew_angle"],
+            "sharpness_score": prep_meta["sharpness_score"],
+            "is_blurry": prep_meta["is_blurry"],
+            "sharpened": prep_meta["sharpened"],
+            "lighting_normalized": prep_meta["lighting_normalized"],
             "clahe_applied": prep_meta["clahe_applied"],
         },
     }
