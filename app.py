@@ -35,8 +35,23 @@ def _render_results(bgr_image, result: dict[str, Any], filename: str) -> None:
     mode = result.get("mode", "printed")
     model_used = result.get("model_used", "easyocr")
 
+    notes = []
     if prep.get("deskew_angle"):
-        st.info(f"Auto-orientation applied: Deskewed ({prep['deskew_angle']:+.1f}°)")
+        notes.append(f"Deskewed ({prep['deskew_angle']:+.1f}°)")
+    if prep.get("lighting_normalized"):
+        notes.append("Shadow/lighting normalized")
+    if prep.get("sharpened"):
+        notes.append("Mild sharpening")
+    if prep.get("clahe_applied"):
+        notes.append("Contrast enhanced")
+    if notes:
+        st.info("Preprocessing applied: " + " · ".join(notes))
+
+    if prep.get("is_blurry"):
+        st.warning(
+            f"Image appears blurry (sharpness score: {prep.get('sharpness_score')}); "
+            "OCR accuracy may be reduced."
+        )
 
     if mode == "handwritten":
         st.caption(f"Handwriting model used: `{model_used}`")

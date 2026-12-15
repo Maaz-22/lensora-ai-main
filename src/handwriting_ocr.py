@@ -11,6 +11,7 @@ from openai import OpenAI
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_HANDWRITING_MODELS = (
+    "nvidia/nemotron-3.5-super-vl:free",
     "google/gemma-4-31b-it:free",
     "openrouter/free",
 )
@@ -53,26 +54,43 @@ def extract_handwriting_openrouter(
     client = OpenAI(
         base_url=OPENROUTER_BASE_URL,
         api_key=resolved_key,
-        timeout=45.0,
+        timeout=25.0,
+        max_retries=0,
         default_headers={"X-Title": "Lensora AI"},
     )
 
     errors: list[str] = []
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": HANDWRITING_PROMPT},
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ],
+        }
+    ]
+
     for model_id in models:
         try:
-            response = client.chat.completions.create(
-                model=model_id,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": HANDWRITING_PROMPT},
-                            {"type": "image_url", "image_url": {"url": data_url}},
-                        ],
-                    }
-                ],
-                temperature=0.0,
-            )
+            try:
+                response = client.chat.completions.create(
+                    model=model_id,
+                    messages=messages,
+                    temperature=0.0,
+                    max_tokens=1536,
+                    extra_body={"reasoning": {"effort": "none"}},
+                )
+            except Exception as inner_exc:
+                # Some non-reasoning endpoints may reject the optional reasoning field.
+                if "reasoning" in str(inner_exc).lower():
+                    response = client.chat.completions.create(
+                        model=model_id,
+                        messages=messages,
+                        temperature=0.0,
+                        max_tokens=1536,
+                    )
+                else:
+                    raise
             content = (response.choices[0].message.content or "").strip()
             if content:
                 actual_model = getattr(response, "model", None) or model_id

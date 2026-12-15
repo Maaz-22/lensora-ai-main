@@ -129,6 +129,80 @@ def upscale_if_small(
     return upscaled, scale
 
 
+def compute_sharpness_score(
+    bgr_image: np.ndarray,
+    blur_threshold: float = 250.0,
+) -> tuple[float, bool]:
+    """Return resolution-normalized Laplacian variance and whether the image is blurry."""
+    orig_h, orig_w = bgr_image.shape[:2]
+    max_dim = max(orig_h, orig_w)
+    scale = 800.0 / max_dim if max_dim > 800 else 1.0
+    small = (
+        cv2.resize(bgr_image, (int(orig_w * scale), int(orig_h * scale)), interpolation=cv2.INTER_AREA)
+        if scale < 1.0
+        else bgr_image
+    )
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    score = round(float(cv2.Laplacian(gray, cv2.CV_64F).var()), 2)
+    return score, score < blur_threshold
+
+
+def sharpen_if_blurry(
+    bgr_image: np.ndarray,
+    sharpness_score: float,
+    sharpen_threshold: float = 120.0,
+    amount: float = 0.8,
+) -> tuple[np.ndarray, bool]:
+    """Apply a gentle unsharp mask only for genuinely soft/out-of-focus images.
+
+    Grainy images with moderate sharpness (e.g. 120-250) are left unsharpened so
+    noise is not amplified, while still being flagged as blurry for video selection.
+    """
+    if sharpness_score >= sharpen_threshold:
+        return bgr_image, False
+
+    blurred = cv2.GaussianBlur(bgr_image, (0, 0), sigmaX=1.2)
+    sharpened = cv2.addWeighted(bgr_image, 1.0 + amount, blurred, -amount, 0)
+    return sharpened, True
+
+
+def normalize_uneven_lighting(
+    bgr_image: np.ndarray,
+    bg_spread_threshold: float = 55.0,
+) -> tuple[np.ndarray, bool]:
+    """Even out harsh shadows on light-background documents without touching dark UIs."""
+    orig_h, orig_w = bgr_image.shape[:2]
+    max_dim = max(orig_h, orig_w)
+    scale = 600.0 / max_dim if max_dim > 600 else 1.0
+    small = (
+        cv2.resize(bgr_image, (int(orig_w * scale), int(orig_h * scale)), interpolation=cv2.INTER_AREA)
+        if scale < 1.0
+        else bgr_image
+    )
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    # Leave dark-background / dark-mode images untouched.
+    if float(np.median(gray)) < 100.0:
+        return bgr_image, False
+
+    bg_est = cv2.medianBlur(gray, 51)
+    spread = float(np.percentile(bg_est, 90) - np.percentile(bg_est, 10))
+    if spread < bg_spread_threshold:
+        return bgr_image, False
+
+    lab = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2LAB)
+    l_channel, a_channel, b_channel = cv2.split(lab)
+    k = max(31, (min(l_channel.shape[:2]) // 6) | 1)
+    k = min(k, 81)
+    bg_l = cv2.medianBlur(l_channel, k)
+    norm_l = np.clip(
+        (l_channel.astype(np.float32) / np.maximum(bg_l.astype(np.float32), 1.0)) * 235.0,
+        0,
+        255,
+    ).astype(np.uint8)
+    normalized_bgr = cv2.cvtColor(cv2.merge((norm_l, a_channel, b_channel)), cv2.COLOR_LAB2BGR)
+    return normalized_bgr, True
+
+
 def enhance_low_contrast(
     bgr_image: np.ndarray,
     contrast_std_threshold: float = 35.0,
@@ -242,15 +316,38 @@ def correct_orientation(
     return working, {"deskew_angle": skew_angle}
 
 
-def preprocess_for_ocr(bgr_image: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
-    """Run selective preprocessing (downscale oversized + deskew + upscale + CLAHE)."""
+def preprocess_for_ocr(
+    bgr_image: np.ndarray,
+    include_printed_enhancements: bool = True,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Run selective preprocessing (downscale, deskew, blur/lighting check, upscale, CLAHE)."""
     bounded = downscale_if_oversized(bgr_image, max_long_side=1800)
     oriented, orient_meta = correct_orientation(bounded)
-    upscaled, scale = upscale_if_small(oriented, max_long_side=1800)
-    processed, clahe_applied = enhance_low_contrast(upscaled)
+    sharpness_score, is_blurry = compute_sharpness_score(oriented)
+
+    if not include_printed_enhancements:
+        return oriented, {
+            "oriented_image": oriented,
+            "scale": 1.0,
+            "sharpness_score": sharpness_score,
+            "is_blurry": is_blurry,
+            "sharpened": False,
+            "lighting_normalized": False,
+            "clahe_applied": False,
+            **orient_meta,
+        }
+
+    lit, lighting_normalized = normalize_uneven_lighting(oriented)
+    upscaled, scale = upscale_if_small(lit, max_long_side=1800)
+    sharpened_img, sharpened = sharpen_if_blurry(upscaled, sharpness_score=sharpness_score)
+    processed, clahe_applied = enhance_low_contrast(sharpened_img)
     return processed, {
         "oriented_image": oriented,
         "scale": scale,
+        "sharpness_score": sharpness_score,
+        "is_blurry": is_blurry,
+        "sharpened": sharpened,
+        "lighting_normalized": lighting_normalized,
         "clahe_applied": clahe_applied,
         **orient_meta,
     }
