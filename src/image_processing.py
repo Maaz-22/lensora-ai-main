@@ -338,7 +338,7 @@ def preprocess_for_ocr(
         }
 
     lit, lighting_normalized = normalize_uneven_lighting(oriented)
-    upscaled, scale = upscale_if_small(lit, max_long_side=1800)
+    upscaled, scale = upscale_if_small(lit, max_long_side=1280)
     sharpened_img, sharpened = sharpen_if_blurry(upscaled, sharpness_score=sharpness_score)
     processed, clahe_applied = enhance_low_contrast(sharpened_img)
     return processed, {
