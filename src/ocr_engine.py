@@ -1,4 +1,4 @@
-"""OCR engine module powered by EasyOCR (local printed) and OpenRouter (handwriting)."""
+"""OCR engine module powered by EasyOCR (printed), OpenRouter (handwriting), and GLM-OCR."""
 
 from pathlib import Path
 from typing import Any
@@ -7,10 +7,11 @@ import cv2
 import easyocr
 import numpy as np
 
+from src.glm_ocr import extract_text_glm
 from src.handwriting_ocr import extract_handwriting_openrouter
 from src.image_processing import load_image, preprocess_for_ocr
 
-VALID_OCR_MODES = ("printed", "handwritten")
+VALID_OCR_MODES = ("printed", "handwritten", "glm")
 
 # Module-level singleton so EasyOCR model weights are loaded into memory only once.
 _reader: easyocr.Reader | None = None
@@ -100,11 +101,15 @@ def extract_text_from_image(
     detections: list[dict[str, Any]] = []
     model_used = "easyocr"
 
-    if mode == "handwritten":
-        # Send the straightened/oriented image directly to OpenRouter vision models.
-        hw_result = extract_handwriting_openrouter(oriented_bgr, api_key=api_key)
-        model_used = hw_result["model_used"]
-        full_text = hw_result["text"]
+    if mode in ("handwritten", "glm"):
+        # Send the straightened/oriented image directly to the vision API model.
+        api_result = (
+            extract_text_glm(oriented_bgr, api_key=api_key)
+            if mode == "glm"
+            else extract_handwriting_openrouter(oriented_bgr, api_key=api_key)
+        )
+        model_used = api_result["model_used"]
+        full_text = api_result["text"]
         for line in full_text.splitlines():
             cleaned = line.strip()
             if cleaned:
@@ -113,7 +118,7 @@ def extract_text_from_image(
                         "text": cleaned,
                         "confidence": None,
                         "bbox": None,
-                        "source": "handwritten",
+                        "source": mode,
                     }
                 )
     else:
@@ -122,7 +127,7 @@ def extract_text_from_image(
             active_reader = reader or get_reader(["en"])
             raw_results = active_reader.readtext(
                 rgb_image,
-                canvas_size=2400,
+                canvas_size=1280,
                 mag_ratio=1.0,
                 paragraph=False,
             )
