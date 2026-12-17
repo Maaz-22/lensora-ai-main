@@ -7,7 +7,7 @@ from typing import Any
 import cv2
 import streamlit as st
 
-from src.image_processing import decode_image_bytes, draw_bounding_boxes
+from src.image_processing import SUPPORTED_IMAGE_EXTENSIONS, decode_image_bytes, draw_bounding_boxes
 from src.ocr_engine import extract_text_from_image, get_reader
 from src.video_ocr import SUPPORTED_VIDEO_EXTENSIONS, extract_text_from_video_bytes, format_timestamp
 
@@ -17,6 +17,7 @@ MODE_OPTIONS = {
     "GLM-OCR (glm-ocr.com API)": "glm",
 }
 
+IMAGE_UPLOAD_TYPES = [ext.lstrip(".") for ext in sorted(SUPPORTED_IMAGE_EXTENSIONS)]
 VIDEO_UPLOAD_TYPES = [ext.lstrip(".") for ext in sorted(SUPPORTED_VIDEO_EXTENSIONS)]
 
 
@@ -182,13 +183,13 @@ def _run_image_ocr_ui() -> None:
         st.session_state["last_ocr"] = None
 
     uploaded_file = st.file_uploader(
-        "Upload an image (JPG, JPEG, or PNG)",
-        type=["jpg", "jpeg", "png"],
+        "Upload an image (JPG, PNG, WEBP, BMP, TIFF)",
+        type=IMAGE_UPLOAD_TYPES,
         key="image_uploader",
     )
 
     if uploaded_file is None:
-        st.info("Upload a JPG, JPEG, or PNG image to begin.")
+        st.info("Upload a JPG, PNG, WEBP, BMP, or TIFF image to begin.")
         return
 
     image_bytes = uploaded_file.getvalue()
